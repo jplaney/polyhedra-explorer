@@ -118,6 +118,13 @@
     background: var(--paper);
   }
   .scene-row { display: flex; gap: 8px; align-items: center; }
+  .honeycombs { border: 1px solid var(--rule); border-radius: 6px; }
+  .honeycombs summary { cursor: pointer; padding: 9px 12px; font-size: 13.5px; font-weight: 500; }
+  .honeycombs summary span { color: var(--muted); font-weight: 400; margin-left: 4px; }
+  .honeycombs summary:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; border-radius: 6px; }
+  .honeycomb-body { display: flex; flex-direction: column; gap: 10px; padding: 2px 12px 12px; }
+  .explode { display: flex; gap: 10px; align-items: center; font-size: 13px; }
+  .explode input { flex: 1; min-width: 0; accent-color: var(--ink); }
   .scene-row .count {
     margin-left: auto; font: 500 11.5px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums;
   }
@@ -237,6 +244,7 @@
     font: 13px var(--body); color: var(--ink); background: var(--paper);
     border: 1px solid var(--rule); border-radius: 5px; padding: 5px 7px;
   }
+  select.wide { min-width: 0; padding: 7px 8px; }
   input[type="number"] { width: 64px; font-family: var(--mono); }
   .toggle { display: flex; gap: 8px; align-items: center; font-size: 13px; cursor: pointer; }
   .toggle input { accent-color: var(--ink); margin: 0; }
@@ -358,8 +366,27 @@
   <aside class="panel">
     <header>
       <h1>Polyhedra Explorer</h1>
-      <p>Snap Platonic, Archimedean and Johnson solids, prisms and antiprisms together face to face, then grow them into lattices.</p>
+      <p>Snap Platonic, Archimedean, Catalan and Johnson solids, prisms and antiprisms together face to face, then grow them into lattices.</p>
     </header>
+
+    <details class="honeycombs" id="honeycombs">
+      <summary>Honeycombs <span>fill space in one click</span></summary>
+      <div class="honeycomb-body">
+        <select id="honeycomb" class="wide" aria-label="Honeycomb"></select>
+        <p class="note" id="honeycomb-note"></p>
+        <div class="legend" id="honeycomb-cells"></div>
+        <label class="field" for="honeycomb-size">Size
+          <select id="honeycomb-size">
+            <option value="30">Small</option>
+            <option value="100" selected>Medium</option>
+            <option value="300">Large</option>
+          </select>
+        </label>
+        <label class="toggle" for="color-solids"><input type="checkbox" id="color-solids" autocomplete="off"> Color by solid, not by face</label>
+        <button class="btn primary wide" id="honeycomb-build" type="button">Build honeycomb</button>
+        <p class="note">This replaces the scene. Undo brings it back.</p>
+      </div>
+    </details>
 
     <section aria-labelledby="attach-h">
       <h2 id="attach-h">Solid to attach</h2>
@@ -377,6 +404,9 @@
           <button class="btn" id="frame" type="button">Fit to view</button>
           <span class="count" id="count" role="status">0 solids</span>
         </div>
+        <label class="explode" for="explode">Explode
+          <input type="range" id="explode" min="0" max="100" value="0" autocomplete="off">
+        </label>
       </div>
       <input class="filter" type="search" id="solid-filter" placeholder="Filter by name or J-number" aria-label="Filter solids" autocomplete="off">
       <p class="note" id="filter-empty" hidden></p>

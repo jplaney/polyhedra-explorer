@@ -6,6 +6,7 @@ import { JOHNSON_GROUPS } from './johnson.js';
 import './catalan.js';
 import { partsList } from './parts.js';
 import { fillingRule } from './tiling.js';
+import { HONEYCOMB_GROUPS, HONEYCOMBS, honeycomb, ingredients } from './honeycombs.js';
 import { tileDesign, tileTriangles, toSTL, toZip } from './tiles.js';
 import { edgeFan, gapPlacements, fillGap, angleLibrary, exactFills, toDegrees, ANGLE_TOLERANCE } from './edges.js';
 
@@ -125,13 +126,39 @@ const state = {
   edgeMode: false, // the edge tool is on: the pointer measures edges
   edgeHover: null, // { inst, a, b } edge under the pointer
   edge: null, // { a, b } edge being inspected, with its current fan
+  explode: 0, // how far the solids are drawn apart, as a share of their distance from the middle
+  colorBySolid: false, // colour each kind of solid instead of each kind of face
+  likesSolidColors: true, // whether new honeycombs are coloured that way
+  kinds: [], // solids given a colour so far, in order
   allowOverlap: false,
   undo: [],
 };
 
+// One colour per kind of solid, kept apart from the face colours so amber
+// still only ever means a triangle.
+const KIND_COLORS = ['#d9c7a3', '#4a6f8f', '#b0566a', '#7d9a6f', '#7a6a99', '#c98a5e', '#5f9a98', '#8c8c86'];
+const kindMats = KIND_COLORS.map((color) => {
+  const m = solidMat.clone();
+  m.vertexColors = false;
+  m.color.set(color);
+  return m;
+});
+
+function kindIndex(key) {
+  if (!state.kinds.includes(key)) state.kinds.push(key);
+  return state.kinds.indexOf(key) % KIND_COLORS.length;
+}
+const materialFor = (key) => (state.colorBySolid ? kindMats[kindIndex(key)] : solidMat);
+
+function setColorBySolid(on) {
+  state.colorBySolid = on;
+  $('#color-solids').checked = on;
+  for (const inst of state.instances) inst.object.material = materialFor(inst.key);
+}
+
 function addInstance(inst) {
   const g = solidGeometry(inst.key);
-  const mesh = new THREE.Mesh(g.mesh, solidMat);
+  const mesh = new THREE.Mesh(g.mesh, materialFor(inst.key));
   mesh.add(new THREE.LineSegments(g.edges, edgeMat));
   setTransform(mesh, inst.T);
   mesh.userData.inst = inst;
@@ -157,19 +184,25 @@ function restore(snap) {
 }
 
 function checkpoint() {
-  state.undo.push(snapshot());
+  state.undo.push({ scene: snapshot(), colorBySolid: state.colorBySolid, kinds: [...state.kinds] });
   if (state.undo.length > 100) state.undo.shift();
+}
+
+function save() {
+  const { selected, colorBySolid, kinds } = state;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ selected, scene: snapshot(), colorBySolid, kinds }));
+  } catch {
+    // storage unavailable: the scene just won't survive a reload
+  }
 }
 
 function changed() {
   clearHover();
   renderPanel();
   if (state.edge) refreshEdge();
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ selected: state.selected, scene: snapshot() }));
-  } catch {
-    // storage unavailable: the scene just won't survive a reload
-  }
+  if (state.explode) spread();
+  save();
 }
 
 // ------------------------------------------------------------ solid preview card
@@ -310,6 +343,7 @@ function pick(clientX, clientY) {
 }
 
 function hoverAt(clientX, clientY, removing = pointer.removing) {
+  if (state.explode) return; // look, don't touch: nothing is drawn where it is
   const p = pick(clientX, clientY);
   if (!p) return clearHover();
   if (removing) {
@@ -335,6 +369,7 @@ function place() {
 }
 
 function removeAt(clientX, clientY) {
+  if (state.explode) return;
   const p = pick(clientX, clientY);
   if (!p) return;
   checkpoint();
@@ -380,6 +415,7 @@ canvas.addEventListener('pointerup', (e) => {
     changed();
     return frame();
   }
+  if (state.explode) return;
   if (e.shiftKey || e.altKey) return removeAt(e.clientX, e.clientY);
   if (state.edgeMode) {
     const p = pick(e.clientX, e.clientY);
@@ -493,6 +529,7 @@ function hoverEdge(p) {
 }
 
 function setEdgeMode(on) {
+  if (on && state.explode) setExplode(0);
   state.edgeMode = on;
   $('#edge-mode').setAttribute('aria-pressed', on);
   if (!on) clearEdge();
@@ -684,17 +721,83 @@ $('#edge-suggest').addEventListener('click', (e) => {
   }
 });
 
+// ------------------------------------------------------------ exploded view
+
+// Draw the solids apart from the middle of the scene. Only the drawing moves:
+// the scene itself, and everything worked out from it, stays put.
+function spread() {
+  const n = state.instances.length;
+  const mid = [0, 1, 2].map((d) => state.instances.reduce((s, i) => s + i.center[d], 0) / (n || 1));
+  for (const inst of state.instances)
+    setTransform(inst.object, { R: inst.T.R, t: inst.T.t.map((x, d) => x + (x - mid[d]) * state.explode) });
+}
+
+function setExplode(share) {
+  if (share && !state.explode) {
+    if (state.edgeMode) setEdgeMode(false);
+    clearHover();
+  }
+  state.explode = share;
+  $('#explode').value = share * 100;
+  spread();
+  renderStatus();
+}
+
+// ------------------------------------------------------------ honeycombs
+
+const plural = (name) => (/(hedron|gium)$/.test(name) ? name.replace(/(on|um)$/, 'a') : `${name}s`);
+
+function renderHoneycomb() {
+  const h = HONEYCOMBS.get($('#honeycomb').value);
+  $('#honeycomb-note').textContent = h.note;
+  const cells = ingredients(h.id);
+  const colored = state.likesSolidColors && cells.length > 1;
+  $('#honeycomb-cells').innerHTML = cells
+    .map(([key, n], i) => {
+      const name = SOLIDS[key].name.toLowerCase();
+      const swatch = colored ? `<i style="background:${KIND_COLORS[i]}"></i>` : '';
+      return `<span>${swatch}${cells.length === 1 ? plural(name) : n === 1 ? `1 ${name}` : `${n} ${plural(name)}`}</span>`;
+    })
+    .join('');
+}
+
+function buildHoneycomb() {
+  const id = $('#honeycomb').value;
+  checkpoint();
+  state.kinds = ingredients(id).map(([key]) => key);
+  setColorBySolid(state.likesSolidColors && state.kinds.length > 1);
+  restore(honeycomb(id, Number($('#honeycomb-size').value), MAX_SOLIDS));
+  changed();
+  frame();
+  toast(`Built ${state.instances.length} solids. Slide Explode to see how they fit.`);
+}
+
+$('#honeycomb').innerHTML = HONEYCOMB_GROUPS
+  .map((g) => `<optgroup label="${g.name}">${g.items.map((h) => `<option value="${h.id}">${h.name}</option>`).join('')}</optgroup>`)
+  .join('');
+$('#honeycomb').addEventListener('change', renderHoneycomb);
+$('#color-solids').addEventListener('change', (e) => {
+  state.likesSolidColors = e.target.checked;
+  setColorBySolid(e.target.checked);
+  renderHoneycomb();
+  save();
+});
+renderHoneycomb();
+
 // ------------------------------------------------------------ actions
 
 function undo() {
   const snap = state.undo.pop();
   if (!snap) return toast('Nothing to undo.');
-  restore(snap);
+  state.kinds = snap.kinds;
+  setColorBySolid(snap.colorBySolid);
+  restore(snap.scene);
   changed();
 }
 
 function startOver() {
   checkpoint();
+  setColorBySolid(false);
   restore([{ key: state.selected, T: IDENTITY }]);
   changed();
   frame();
@@ -704,8 +807,9 @@ function frame() {
   const box = new THREE.Box3();
   for (const inst of state.instances) {
     const r = inst.radius;
-    box.expandByPoint(new THREE.Vector3(...inst.center).addScalar(r));
-    box.expandByPoint(new THREE.Vector3(...inst.center).addScalar(-r));
+    const drawnAt = new THREE.Vector3().setFromMatrixPosition(inst.object.matrix);
+    box.expandByPoint(drawnAt.clone().addScalar(r));
+    box.expandByPoint(drawnAt.addScalar(-r));
   }
   if (box.isEmpty()) return;
   const sphere = box.getBoundingSphere(new THREE.Sphere());
@@ -878,11 +982,7 @@ function select(key) {
   if (state.edge) refreshEdge();
   else if (h) setHover(h.inst, h.fi);
   renderPanel();
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ selected: key, scene: snapshot() }));
-  } catch {
-    // ignore
-  }
+  save();
 }
 
 function renderPanel() {
@@ -1064,6 +1164,10 @@ function renderStatus() {
     status.textContent = `Click anywhere to place ${aOrAn(sel.name.toLowerCase())}.`;
     return;
   }
+  if (state.explode) {
+    status.textContent = 'Exploded view. Slide Explode back to the left to add or remove solids.';
+    return;
+  }
   if (state.removal) {
     status.dataset.state = 'blocked';
     status.textContent = `Click to remove this ${state.removal.solid.name.toLowerCase()}.`;
@@ -1109,6 +1213,8 @@ $('#undo').addEventListener('click', undo);
 $('#frame').addEventListener('click', frame);
 $('#start-over').addEventListener('click', startOver);
 $('#grow').addEventListener('click', runGrow);
+$('#honeycomb-build').addEventListener('click', buildHoneycomb);
+$('#explode').addEventListener('input', (e) => setExplode(Number(e.target.value) / 100));
 $('#orient-prev').addEventListener('click', () => cycleOrientation(-1));
 $('#orient-next').addEventListener('click', () => cycleOrientation(1));
 $('#allow-overlap').addEventListener('change', (e) => {
@@ -1129,7 +1235,11 @@ function load() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
     if (saved && SOLIDS[saved.selected]) state.selected = saved.selected;
-    if (saved && Array.isArray(saved.scene)) return restore(saved.scene);
+    if (saved && Array.isArray(saved.scene)) {
+      if (Array.isArray(saved.kinds)) state.kinds = saved.kinds.filter((k) => SOLIDS[k]);
+      setColorBySolid(!!saved.colorBySolid);
+      return restore(saved.scene);
+    }
   } catch {
     // fall through to the sample scene
   }
