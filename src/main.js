@@ -5,7 +5,10 @@ import { IDENTITY, makeInstance, snapOptions, SpatialIndex, grow, faceVertices }
 import { JOHNSON_GROUPS } from './johnson.js';
 import './catalan.js';
 import { partsList } from './parts.js';
+import { createFourD } from './fourd.js';
+import { POLYTOPES, polytope } from './polytopes.js';
 import { fillingRule } from './tiling.js';
+import { HONEYCOMB_GROUPS, HONEYCOMBS, honeycomb, ingredients } from './honeycombs.js';
 import { tileDesign, tileTriangles, toSTL, toZip } from './tiles.js';
 import { edgeFan, gapPlacements, fillGap, angleLibrary, exactFills, toDegrees, ANGLE_TOLERANCE } from './edges.js';
 
@@ -19,6 +22,8 @@ const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyV
 // whose sound matches its spelling.
 const capitalize = (text) => text[0].toUpperCase() + text.slice(1);
 const aOrAn = (word) => `${/^[aeiou]/i.test(word) ? 'an' : 'a'} ${word}`;
+
+const plural = (name) => (/(hedron|gium)$/.test(name) ? name.replace(/(on|um)$/, 'a') : `${name}s`);
 
 // ------------------------------------------------------------ three.js setup
 
@@ -125,13 +130,40 @@ const state = {
   edgeMode: false, // the edge tool is on: the pointer measures edges
   edgeHover: null, // { inst, a, b } edge under the pointer
   edge: null, // { a, b } edge being inspected, with its current fan
+  fourD: false, // the 4D view is showing in place of the scene
+  explode: 0, // how far the solids are drawn apart, as a share of their distance from the middle
+  colorBySolid: false, // colour each kind of solid instead of each kind of face
+  likesSolidColors: true, // whether new honeycombs are coloured that way
+  kinds: [], // solids given a colour so far, in order
   allowOverlap: false,
   undo: [],
 };
 
+// One colour per kind of solid, kept apart from the face colours so amber
+// still only ever means a triangle.
+const KIND_COLORS = ['#d9c7a3', '#4a6f8f', '#b0566a', '#7d9a6f', '#7a6a99', '#c98a5e', '#5f9a98', '#8c8c86'];
+const kindMats = KIND_COLORS.map((color) => {
+  const m = solidMat.clone();
+  m.vertexColors = false;
+  m.color.set(color);
+  return m;
+});
+
+function kindIndex(key) {
+  if (!state.kinds.includes(key)) state.kinds.push(key);
+  return state.kinds.indexOf(key) % KIND_COLORS.length;
+}
+const materialFor = (key) => (state.colorBySolid ? kindMats[kindIndex(key)] : solidMat);
+
+function setColorBySolid(on) {
+  state.colorBySolid = on;
+  $('#color-solids').checked = on;
+  for (const inst of state.instances) inst.object.material = materialFor(inst.key);
+}
+
 function addInstance(inst) {
   const g = solidGeometry(inst.key);
-  const mesh = new THREE.Mesh(g.mesh, solidMat);
+  const mesh = new THREE.Mesh(g.mesh, materialFor(inst.key));
   mesh.add(new THREE.LineSegments(g.edges, edgeMat));
   setTransform(mesh, inst.T);
   mesh.userData.inst = inst;
@@ -157,19 +189,26 @@ function restore(snap) {
 }
 
 function checkpoint() {
-  state.undo.push(snapshot());
+  state.undo.push({ scene: snapshot(), colorBySolid: state.colorBySolid, kinds: [...state.kinds] });
   if (state.undo.length > 100) state.undo.shift();
 }
 
-function changed() {
-  clearHover();
-  renderPanel();
-  if (state.edge) refreshEdge();
+function save() {
+  const { selected, colorBySolid, kinds } = state;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ selected: state.selected, scene: snapshot() }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ selected, scene: snapshot(), colorBySolid, kinds }));
   } catch {
     // storage unavailable: the scene just won't survive a reload
   }
+}
+
+function changed() {
+  leaveFourD();
+  clearHover();
+  renderPanel();
+  if (state.edge) refreshEdge();
+  if (state.explode) spread();
+  save();
 }
 
 // ------------------------------------------------------------ solid preview card
@@ -310,6 +349,7 @@ function pick(clientX, clientY) {
 }
 
 function hoverAt(clientX, clientY, removing = pointer.removing) {
+  if (state.explode || state.fourD) return; // look, don't touch: nothing is drawn where it is
   const p = pick(clientX, clientY);
   if (!p) return clearHover();
   if (removing) {
@@ -335,6 +375,7 @@ function place() {
 }
 
 function removeAt(clientX, clientY) {
+  if (state.explode || state.fourD) return;
   const p = pick(clientX, clientY);
   if (!p) return;
   checkpoint();
@@ -373,13 +414,14 @@ canvas.addEventListener('pointerleave', () => {
 canvas.addEventListener('pointerup', (e) => {
   const d = down;
   down = null;
-  if (!d || d.button !== 0 || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 6) return;
+  if (!d || d.button !== 0 || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 6 || state.fourD) return;
   if (state.instances.length === 0) {
     checkpoint();
     addInstance(makeInstance(state.selected, IDENTITY));
     changed();
     return frame();
   }
+  if (state.explode) return;
   if (e.shiftKey || e.altKey) return removeAt(e.clientX, e.clientY);
   if (state.edgeMode) {
     const p = pick(e.clientX, e.clientY);
@@ -421,6 +463,8 @@ window.addEventListener('keydown', (e) => {
     frame();
   } else if (k === 'g') {
     setEdgeMode(!state.edgeMode);
+  } else if (k === 'escape' && state.fourD) {
+    leaveFourD();
   } else if (k === 'escape' && state.edgeMode) {
     if (state.edge) clearEdge();
     else setEdgeMode(false);
@@ -493,6 +537,8 @@ function hoverEdge(p) {
 }
 
 function setEdgeMode(on) {
+  if (on) leaveFourD();
+  if (on && state.explode) setExplode(0);
   state.edgeMode = on;
   $('#edge-mode').setAttribute('aria-pressed', on);
   if (!on) clearEdge();
@@ -684,35 +730,249 @@ $('#edge-suggest').addEventListener('click', (e) => {
   }
 });
 
+// ------------------------------------------------------------ exploded view
+
+// Draw the solids apart from the middle of the scene. Only the drawing moves:
+// the scene itself, and everything worked out from it, stays put.
+function spread() {
+  const n = state.instances.length;
+  const mid = [0, 1, 2].map((d) => state.instances.reduce((s, i) => s + i.center[d], 0) / (n || 1));
+  for (const inst of state.instances)
+    setTransform(inst.object, { R: inst.T.R, t: inst.T.t.map((x, d) => x + (x - mid[d]) * state.explode) });
+}
+
+function setExplode(share) {
+  if (share) leaveFourD();
+  if (share && !state.explode) {
+    if (state.edgeMode) setEdgeMode(false);
+    clearHover();
+  }
+  state.explode = share;
+  $('#explode').value = share * 100;
+  spread();
+  renderStatus();
+}
+
+// ------------------------------------------------------------ fourth dimension
+
+const fourD = createFourD({ lineMat: edgeMat, spineColor: () => cssVar('--warn') });
+scene.add(fourD.group);
+const FOLD_SECONDS = 4;
+let folding = 0; // +1 folding up, -1 laying flat, 0 still
+let cameraBefore = null;
+let atEdge = true; // showing just the cells round one edge
+
+const inWords = (n) => ['zero', 'one', 'two', 'three', 'four', 'five'][n] ?? String(n);
+const cellName = (shape, n) => (n === 1 ? shape.cell : plural(shape.cell));
+
+function fourDStatus() {
+  const { shape, count, gap } = fourD.describe();
+  const { fold } = fourD.view;
+  if (gap !== null)
+    return fold === 1
+      ? `Folded: the gap round the marked edge is closed.`
+      : `${capitalize(inWords(count))} ${cellName(shape, count)} round the marked edge: ${gap.toFixed(1)}° gap.`;
+  const all = count === shape.cells.length;
+  if (fold === 0) return `${count} ${cellName(shape, count)} laid flat in ordinary space.`;
+  if (fold < 1) return `Folding ${count} ${cellName(shape, count)} into the fourth dimension.`;
+  return all ? `The whole ${shape.name}: ${count} ${cellName(shape, count)}, no loose faces.` : `${count} of ${shape.cells.length} cells, folded.`;
+}
+
+function fourDStory() {
+  const { shape, stage } = fourD.describe();
+  if (stage === 0)
+    return `Laid flat, ${inWords(shape.perEdge)} ${plural(shape.cell)} leave a gap round an edge. Fold them into the fourth dimension and it closes, with every one still perfect. Then add more cells.`;
+  if (stage < shape.layers.length - 1)
+    return 'Every cell stays the same size. The ones that look bigger are nearer to you along the fourth dimension, as in any picture with depth.';
+  return 'All the cells are joined, with none left over. The nearest are drawn as outlines so you can see past them.';
+}
+
+function renderFourD() {
+  const { shape, stage, count } = fourD.describe();
+  $('#fourd-note').textContent = `${shape.cells.length} ${plural(shape.cell)}, ${inWords(shape.perEdge)} round every edge. ${shape.note}`;
+  $('#fourd-count').textContent = count === shape.cells.length ? `all ${count}` : count;
+  $('#fourd-layers').setAttribute('aria-valuetext', stage === 0 ? `${count} cells round one edge` : `${count} cells`);
+  $('#fourd-play').textContent = folding ? 'Pause' : fourD.view.fold < 1 ? 'Fold up' : 'Lay flat';
+  $('#fourd-story').textContent = fourDStory();
+  renderStatus();
+}
+
+// Folding by hand or with the button; turning needs the shape closed up.
+function setFold(fold) {
+  fourD.view.fold = fold;
+  $('#fourd-fold').value = fold;
+  if (fold < 1) {
+    fourD.view.turn = 0;
+    $('#fourd-turn').checked = false;
+  }
+  fourD.draw();
+  renderFourD();
+}
+
+// Whole cells show the gap at an edge best; shrunken ones let you see in.
+function setStage(id, stage) {
+  if ((stage === 0) !== atEdge) $('#fourd-size').value = stage === 0 ? 1 : polytope(id).cells.length > 24 ? 0.7 : 0.45;
+  atEdge = stage === 0;
+  fourD.view.size = Number($('#fourd-size').value);
+  $('#fourd-layers').max = polytope(id).layers.length - 1;
+  $('#fourd-layers').value = stage;
+  fourD.show(id, stage);
+  renderFourD();
+}
+
+function setFourD(on) {
+  if (state.fourD === on) return;
+  if (on) {
+    if (state.edgeMode) setEdgeMode(false);
+    clearHover();
+    cameraBefore = { position: camera.position.clone(), target: controls.target.clone() };
+  }
+  state.fourD = on;
+  solidsGroup.visible = !on;
+  fourD.group.visible = on;
+  folding = 0;
+  if (on) {
+    setStage($('#fourd-shape').value, Number($('#fourd-layers').value));
+    // Look almost straight down the marked edge.
+    controls.target.set(0, 0, 0);
+    camera.position.set(0.12, 0.16, 1);
+    frame();
+  } else {
+    camera.position.copy(cameraBefore.position);
+    controls.target.copy(cameraBefore.target);
+    renderStatus();
+  }
+}
+
+// At once, rather than when the browser gets round to the fold-out's event.
+function leaveFourD() {
+  if (!state.fourD) return;
+  setFourD(false);
+  $('#fourd').open = false;
+}
+
+function tickFourD(dt) {
+  if (!state.fourD) return;
+  if (folding) {
+    const fold = THREE.MathUtils.clamp(fourD.view.fold + (folding * dt) / FOLD_SECONDS, 0, 1);
+    if (fold === (folding > 0 ? 1 : 0)) folding = 0;
+    setFold(fold);
+  } else if ($('#fourd-turn').checked) {
+    fourD.view.turn += dt * 0.35;
+    fourD.draw();
+  }
+}
+
+$('#fourd-shape').innerHTML = POLYTOPES.map((p) => `<option value="${p.id}">${capitalize(p.name)}: ${plural(p.cell)}</option>`).join('');
+$('#fourd-shape').value = 'c120';
+$('#fourd').addEventListener('toggle', (e) => setFourD(e.target.open));
+$('#fourd-shape').addEventListener('change', (e) => {
+  folding = 0;
+  fourD.view.turn = 0;
+  $('#fourd-turn').checked = false;
+  setStage(e.target.value, 0);
+  setFold(0);
+});
+$('#fourd-fold').addEventListener('input', (e) => {
+  folding = 0;
+  setFold(Number(e.target.value));
+});
+$('#fourd-play').addEventListener('click', () => {
+  folding = folding ? 0 : fourD.view.fold < 1 ? 1 : -1;
+  renderFourD();
+});
+$('#fourd-layers').addEventListener('input', (e) => setStage($('#fourd-shape').value, Number(e.target.value)));
+$('#fourd-size').addEventListener('input', (e) => {
+  fourD.view.size = Number(e.target.value);
+  fourD.draw();
+});
+$('#fourd-turn').addEventListener('change', (e) => {
+  if (!e.target.checked) return;
+  folding = 0;
+  if (fourD.view.fold < 1) {
+    setFold(1);
+    e.target.checked = true;
+  }
+});
+
+// ------------------------------------------------------------ honeycombs
+
+function renderHoneycomb() {
+  const h = HONEYCOMBS.get($('#honeycomb').value);
+  $('#honeycomb-note').textContent = h.note;
+  const cells = ingredients(h.id);
+  const colored = state.likesSolidColors && cells.length > 1;
+  $('#honeycomb-cells').innerHTML = cells
+    .map(([key, n], i) => {
+      const name = SOLIDS[key].name.toLowerCase();
+      const swatch = colored ? `<i style="background:${KIND_COLORS[i]}"></i>` : '';
+      return `<span>${swatch}${cells.length === 1 ? plural(name) : n === 1 ? `1 ${name}` : `${n} ${plural(name)}`}</span>`;
+    })
+    .join('');
+}
+
+function buildHoneycomb() {
+  const id = $('#honeycomb').value;
+  checkpoint();
+  state.kinds = ingredients(id).map(([key]) => key);
+  const mixed = state.kinds.length > 1;
+  restore(honeycomb(id, Number($('#honeycomb-size').value), MAX_SOLIDS));
+  setColorBySolid(state.likesSolidColors && mixed);
+  changed();
+  frame();
+  toast(`Built ${state.instances.length} solids. Slide Explode to see how they fit.`);
+}
+
+$('#honeycomb').innerHTML = HONEYCOMB_GROUPS
+  .map((g) => `<optgroup label="${g.name}">${g.items.map((h) => `<option value="${h.id}">${h.name}</option>`).join('')}</optgroup>`)
+  .join('');
+$('#honeycomb').addEventListener('change', renderHoneycomb);
+$('#color-solids').addEventListener('change', (e) => {
+  state.likesSolidColors = e.target.checked;
+  setColorBySolid(e.target.checked);
+  renderHoneycomb();
+  save();
+});
+renderHoneycomb();
+
 // ------------------------------------------------------------ actions
 
 function undo() {
   const snap = state.undo.pop();
   if (!snap) return toast('Nothing to undo.');
-  restore(snap);
+  state.kinds = snap.kinds;
+  restore(snap.scene);
+  setColorBySolid(snap.colorBySolid);
   changed();
 }
 
 function startOver() {
   checkpoint();
+  setColorBySolid(false);
   restore([{ key: state.selected, T: IDENTITY }]);
   changed();
   frame();
 }
 
+function lookAt(center, radius) {
+  const dir = camera.position.clone().sub(controls.target).normalize();
+  const dist = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.9 / Math.min(1, camera.aspect || 1);
+  controls.target.copy(center);
+  camera.position.copy(center).addScaledVector(dir, Math.max(dist, 3));
+}
+
 function frame() {
+  if (state.fourD) return lookAt(new THREE.Vector3(), fourD.radius * 1.2);
   const box = new THREE.Box3();
   for (const inst of state.instances) {
     const r = inst.radius;
-    box.expandByPoint(new THREE.Vector3(...inst.center).addScalar(r));
-    box.expandByPoint(new THREE.Vector3(...inst.center).addScalar(-r));
+    const drawnAt = new THREE.Vector3().setFromMatrixPosition(inst.object.matrix);
+    box.expandByPoint(drawnAt.clone().addScalar(r));
+    box.expandByPoint(drawnAt.addScalar(-r));
   }
   if (box.isEmpty()) return;
   const sphere = box.getBoundingSphere(new THREE.Sphere());
-  const dir = camera.position.clone().sub(controls.target).normalize();
-  const dist = sphere.radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.9;
-  controls.target.copy(sphere.center);
-  camera.position.copy(sphere.center).addScaledVector(dir, Math.max(dist, 3));
+  lookAt(sphere.center, sphere.radius);
 }
 
 function whyNoFilling(kinds) {
@@ -878,11 +1138,7 @@ function select(key) {
   if (state.edge) refreshEdge();
   else if (h) setHover(h.inst, h.fi);
   renderPanel();
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ selected: key, scene: snapshot() }));
-  } catch {
-    // ignore
-  }
+  save();
 }
 
 function renderPanel() {
@@ -1060,8 +1316,16 @@ function renderStatus() {
   orient.hidden = true;
   status.dataset.state = 'idle';
 
+  if (state.fourD) {
+    status.textContent = fourDStatus();
+    return;
+  }
   if (!state.instances.length) {
     status.textContent = `Click anywhere to place ${aOrAn(sel.name.toLowerCase())}.`;
+    return;
+  }
+  if (state.explode) {
+    status.textContent = 'Exploded view. Slide Explode back to the left to add or remove solids.';
     return;
   }
   if (state.removal) {
@@ -1109,6 +1373,8 @@ $('#undo').addEventListener('click', undo);
 $('#frame').addEventListener('click', frame);
 $('#start-over').addEventListener('click', startOver);
 $('#grow').addEventListener('click', runGrow);
+$('#honeycomb-build').addEventListener('click', buildHoneycomb);
+$('#explode').addEventListener('input', (e) => setExplode(Number(e.target.value) / 100));
 $('#orient-prev').addEventListener('click', () => cycleOrientation(-1));
 $('#orient-next').addEventListener('click', () => cycleOrientation(1));
 $('#allow-overlap').addEventListener('change', (e) => {
@@ -1129,7 +1395,11 @@ function load() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
     if (saved && SOLIDS[saved.selected]) state.selected = saved.selected;
-    if (saved && Array.isArray(saved.scene)) return restore(saved.scene);
+    if (saved && Array.isArray(saved.scene)) {
+      if (Array.isArray(saved.kinds)) state.kinds = saved.kinds.filter((k) => SOLIDS[k]);
+      setColorBySolid(!!saved.colorBySolid);
+      return restore(saved.scene);
+    }
   } catch {
     // fall through to the sample scene
   }
@@ -1164,6 +1434,7 @@ const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
   controls.update();
+  tickFourD(Math.min(dt, 0.1));
   renderer.render(scene, camera);
   if (!reducedMotion.matches) previewMesh.rotation.y += dt * 0.5;
   previewRenderer.render(previewScene, previewCamera);

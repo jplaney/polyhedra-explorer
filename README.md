@@ -44,6 +44,20 @@ or `python3 -m http.server` and open `index.html`.
   for chiral solids (the two snubs) both mirror images are offered.
 - **Hold Shift** (or Alt) to switch to removing: the solid under the cursor
   turns red, and clicking removes it. `Z` undoes, `F` fits everything in view.
+- **Honeycombs**, at the top of the panel, builds a round piece of a space-filling
+  pattern in one click: 12 mixtures such as the octet truss (octahedra and
+  tetrahedra), 4 stacked layers of prisms, and the 6 solids that fill space on
+  their own. It says what goes into each, and can color the solids by kind
+  rather than by face so you can tell them apart.
+- **Fourth dimension**, below Honeycombs, shows where the gaps round an edge
+  lead. Three dodecahedra leave 10.3°; fold them into the fourth dimension and
+  it closes. Add layers of cells until all 120 join up into the 120-cell, or do
+  the same with the tesseract and the other four regular 4D shapes. Laid flat,
+  each is a net you could build in 3D; folded, you see its shadow, in which
+  cells nearer to you along the fourth dimension look bigger. `Esc` returns to
+  your scene, which is untouched.
+- **Explode**, under the preview, draws the solids apart so you can see inside.
+  Only the view changes; slide it back to carry on building.
 - **Grow a lattice** copies every solid across each face of the chosen types,
   repeating for N generations and skipping copies that would overlap:
   - *Mirror across face* reflects the solid through the shared face.
@@ -127,6 +141,14 @@ the browser's local storage.
 - `src/edges.js`: dihedral angles, the fan of solids around an edge and its
   gaps, and the searches for angle combinations that close a gap and for the
   placements that fill one.
+- `src/honeycombs.js`: the honeycomb recipes, each a repeating unit of cells.
+  The tests check that every inner cell is matched face to face with no gaps
+  or overlaps, and that the cells' volumes add up to the unit's.
+- `src/polytopes.js`: the six regular 4D shapes, their nets, and the folding.
+  The tests check their counts, that cells never stretch or come apart as they
+  fold, that every net lies flat without overlapping, and that the flat gap
+  matches the edge tool.
+- `src/fourd.js`: draws them.
 - `src/tiling.js`: finds the rule by which copies of a solid fill space face to
   face, or shows that its angles make that impossible.
 - `src/parts.js`: the parts list, with shared faces counted once.

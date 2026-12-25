@@ -118,6 +118,18 @@
     background: var(--paper);
   }
   .scene-row { display: flex; gap: 8px; align-items: center; }
+  .honeycombs { border: 1px solid var(--rule); border-radius: 6px; }
+  .honeycombs summary { cursor: pointer; padding: 9px 12px; font-size: 13.5px; font-weight: 500; }
+  .honeycombs summary span { color: var(--muted); font-weight: 400; margin-left: 4px; }
+  .honeycombs summary:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; border-radius: 6px; }
+  .honeycomb-body { display: flex; flex-direction: column; gap: 10px; padding: 2px 12px 12px; }
+  .slide { display: flex; gap: 10px; align-items: center; font-size: 13px; }
+  .slide span { width: 54px; flex: none; }
+  .slide input { flex: 1; min-width: 0; accent-color: var(--ink); }
+  .slide output, .slide .btn { width: 76px; flex: none; text-align: center; }
+  .slide output { font: 12px var(--mono); color: var(--muted); }
+  .explode { display: flex; gap: 10px; align-items: center; font-size: 13px; }
+  .explode input { flex: 1; min-width: 0; accent-color: var(--ink); }
   .scene-row .count {
     margin-left: auto; font: 500 11.5px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums;
   }
@@ -237,6 +249,7 @@
     font: 13px var(--body); color: var(--ink); background: var(--paper);
     border: 1px solid var(--rule); border-radius: 5px; padding: 5px 7px;
   }
+  select.wide { min-width: 0; padding: 7px 8px; }
   input[type="number"] { width: 64px; font-family: var(--mono); }
   .toggle { display: flex; gap: 8px; align-items: center; font-size: 13px; cursor: pointer; }
   .toggle input { accent-color: var(--ink); margin: 0; }
@@ -358,8 +371,48 @@
   <aside class="panel">
     <header>
       <h1>Polyhedra Explorer</h1>
-      <p>Snap Platonic, Archimedean and Johnson solids, prisms and antiprisms together face to face, then grow them into lattices.</p>
+      <p>Snap Platonic, Archimedean, Catalan and Johnson solids, prisms and antiprisms together face to face, then grow them into lattices.</p>
     </header>
+
+    <details class="honeycombs" id="honeycombs">
+      <summary>Honeycombs <span>fill space in one click</span></summary>
+      <div class="honeycomb-body">
+        <select id="honeycomb" class="wide" aria-label="Honeycomb"></select>
+        <p class="note" id="honeycomb-note"></p>
+        <div class="legend" id="honeycomb-cells"></div>
+        <label class="field" for="honeycomb-size">Size
+          <select id="honeycomb-size">
+            <option value="30">Small</option>
+            <option value="100" selected>Medium</option>
+            <option value="300">Large</option>
+          </select>
+        </label>
+        <label class="toggle" for="color-solids"><input type="checkbox" id="color-solids" autocomplete="off"> Color by solid, not by face</label>
+        <button class="btn primary wide" id="honeycomb-build" type="button">Build honeycomb</button>
+        <p class="note">This replaces the scene. Undo brings it back.</p>
+      </div>
+    </details>
+
+    <details class="honeycombs" id="fourd">
+      <summary>Fourth dimension <span>where the gaps lead</span></summary>
+      <div class="honeycomb-body">
+        <select id="fourd-shape" class="wide" aria-label="4D shape"></select>
+        <p class="note" id="fourd-note"></p>
+        <label class="slide" for="fourd-fold"><span>Fold</span>
+          <input type="range" id="fourd-fold" min="0" max="1" step="0.001" value="0" autocomplete="off">
+          <button class="btn small" id="fourd-play" type="button">Fold up</button>
+        </label>
+        <label class="slide" for="fourd-layers"><span>Cells</span>
+          <input type="range" id="fourd-layers" min="0" value="0" autocomplete="off">
+          <output id="fourd-count" for="fourd-layers"></output>
+        </label>
+        <label class="slide" for="fourd-size"><span>Cell size</span>
+          <input type="range" id="fourd-size" min="0.3" max="1" step="0.01" value="1" autocomplete="off">
+        </label>
+        <label class="toggle" for="fourd-turn"><input type="checkbox" id="fourd-turn" autocomplete="off"> Turn it in 4D</label>
+        <p class="note" id="fourd-story" role="status"></p>
+      </div>
+    </details>
 
     <section aria-labelledby="attach-h">
       <h2 id="attach-h">Solid to attach</h2>
@@ -377,6 +430,9 @@
           <button class="btn" id="frame" type="button">Fit to view</button>
           <span class="count" id="count" role="status">0 solids</span>
         </div>
+        <label class="explode" for="explode">Explode
+          <input type="range" id="explode" min="0" max="100" value="0" autocomplete="off">
+        </label>
       </div>
       <input class="filter" type="search" id="solid-filter" placeholder="Filter by name or J-number" aria-label="Filter solids" autocomplete="off">
       <p class="note" id="filter-empty" hidden></p>
