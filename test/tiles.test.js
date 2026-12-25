@@ -33,31 +33,108 @@ const regular = (n) => Array.from({ length: n }, (_, k) => {
   return [R * Math.cos((2 * Math.PI * k) / n), R * Math.sin((2 * Math.PI * k) / n)];
 });
 
-test('tiles are watertight, with the volume of a ball-swept polygon less the pockets', () => {
+const settings = [
+  {}, { magnetsPerEdge: 2 }, { thickness: 6.5 }, { thickness: 12 }, { clearance: 0 },
+  { ballDiameter: 3, thickness: 5 }, { ballDiameter: 10, thickness: 13, edge: 80 },
+];
+
+// The rim's stand-off from the polygon at height z, stated independently of
+// the code: a circle of radius r down to 45°, then its tangent.
+const rim = (r, z) => (z - r < -r * Math.SQRT1_2 ? r * Math.SQRT2 - (r - z) : Math.sqrt(r * r - (z - r) ** 2));
+
+test('tiles are watertight, with the volume of the rounded polygon less the wells', () => {
   for (const n of [3, 4, 5, 6, 8, 10]) {
-    const design = tileDesign(regular(n), { edge: 40, thickness: 7, ballDiameter: 5, clearance: 0.2 });
-    const tris = tileTriangles(design, { arcSteps: 12, profileSteps: 16, sphereSteps: 16 });
+    const design = tileDesign(regular(n));
+    const tris = tileTriangles(design, { arcSteps: 12, profileSteps: 24, bowlSteps: 16 });
     assertWatertight(tris);
-    // Steiner's formula for a flat polygon swept by a ball of radius r:
-    // 2rA + (π/2)r²·perimeter + (4/3)πr³.
-    const r = 3.5, L = 40, A = (n * L * L) / (4 * Math.tan(Math.PI / n));
-    const pockets = n * (4 / 3) * Math.PI * design.pocket ** 3;
-    const expected = 2 * r * A + (Math.PI / 2) * r * r * n * L + (4 / 3) * Math.PI * r ** 3 - pockets;
-    assert.ok(Math.abs(volume(tris) / expected - 1) < 0.01, `${n}-gon: ${volume(tris)} vs ${expected}`);
+    // Each slice is the polygon pushed out by the rim: A + perimeter·o + πo².
+    const L = 40, A = (n * L * L) / (4 * Math.tan(Math.PI / n));
+    let expected = 0;
+    for (let k = 0; k < 2000; k++) {
+      const o = rim(3.5, (7 * (k + 0.5)) / 2000);
+      expected += (A + n * L * o + Math.PI * o * o) * (7 / 2000);
+    }
+    const { radius: R, floor, pauseAt } = design;
+    expected -= n * ((2 / 3) * Math.PI * R ** 3 + Math.PI * R * R * (pauseAt - floor - R));
+    assert.ok(Math.abs(volume(tris) / expected - 1) < 0.005, `${n}-gon: ${volume(tris)} vs ${expected}`);
   }
 });
 
-test('magnets sit on each edge, centred in the rounding, with a wall around them', () => {
-  const design = tileDesign(regular(4), { edge: 40, thickness: 7, ballDiameter: 5, clearance: 0.2, magnetsPerEdge: 2 });
+// Heights at which the vertical line through (x, y) crosses the mesh.
+function crossings(tris, x, y) {
+  const zs = [];
+  for (const [a, b, c] of tris) {
+    const area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if (Math.abs(area) < 1e-9) continue;
+    const u = ((x - a[0]) * (c[1] - a[1]) - (y - a[1]) * (c[0] - a[0])) / area;
+    const v = ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / area;
+    if (u >= 0 && v >= 0 && u + v <= 1) zs.push(a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]));
+  }
+  return zs.sort((p, q) => p - q);
+}
+
+test('a ball drops into every well at the pause height and is covered by the next layer', () => {
+  for (const opts of settings) {
+    const { ballDiameter = 5, thickness = 7 } = opts;
+    const design = tileDesign(regular(4), { edge: 40, ...opts });
+    assert.ok(design.fits, JSON.stringify(opts));
+    const tris = tileTriangles(design);
+    const R = ballDiameter / 2;
+    for (const [cx, cy, cz] of design.magnets) {
+      let lift = 0; // how far the bowl's facets hold the ball up
+      // Over the whole width of the ball, the way in is open from the ball up
+      // to the pause height, with plastic below it and a roof above.
+      for (const f of [0.03, 0.5, 0.9, 0.995])
+        for (let k = 0; k < 24; k++) {
+          const t = (2 * Math.PI * k) / 24 + 0.013;
+          const zs = crossings(tris, cx + f * R * Math.cos(t), cy + f * R * Math.sin(t));
+          assert.equal(zs.length, 4, `${JSON.stringify(opts)}: ${zs}`);
+          const [bed, floor, roof, top] = zs;
+          assert.ok(floor - bed >= 0.59, 'plastic under the ball');
+          lift = Math.max(lift, floor - (cz - R * Math.sqrt(1 - f * f)));
+          assert.ok(Math.abs(roof - design.pauseAt) < 1e-6, 'open up to the pause height');
+          assert.ok(top - roof > 0, 'roofed over');
+        }
+      assert.ok(cz + R + lift <= design.pauseAt - 0.1, `ball sits below the nozzle: lifted ${lift} for ${JSON.stringify(opts)}`);
+    }
+    assert.ok(thickness - design.pauseAt >= 0.6 - 1e-9);
+  }
+});
+
+test('there is a solid wall between every well and the rim', () => {
+  for (const opts of settings) {
+    const design = tileDesign(regular(6), { edge: 40, ...opts });
+    const { r, radius, floor, pauseAt, inset } = design;
+    for (let k = 0; k <= 200; k++) {
+      const z = floor + ((pauseAt - floor) * k) / 200;
+      const half = z > floor + radius ? radius : Math.sqrt(radius ** 2 - (floor + radius - z) ** 2);
+      assert.ok(rim(r, z) - (half - inset) >= 0.79, `${JSON.stringify(opts)} at ${z}`);
+    }
+    assert.ok(design.spacing > 0.8);
+  }
+});
+
+test('nothing outside a well overhangs by more than 45°', () => {
+  for (const n of [3, 5, 6]) {
+    const design = tileDesign(regular(n));
+    for (const [a, b, c] of tileTriangles({ ...design, magnets: [] })) {
+      const u = b.map((x, i) => x - a[i]), v = c.map((x, i) => x - a[i]);
+      const m = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      if (a[2] + b[2] + c[2] < 1e-9) continue; // on the bed
+      assert.ok(m[2] / Math.hypot(...m) >= -Math.SQRT1_2 - 1e-6);
+    }
+  }
+});
+
+test('magnets pair up on any two edges, and tiles too thin for them say so', () => {
+  const design = tileDesign(regular(4), { magnetsPerEdge: 2 });
   assert.equal(design.magnets.length, 8);
-  for (const m of design.magnets) assert.equal(m[2], 3.5);
-  assert.ok(Math.abs(design.wall - 0.8) < 1e-9);
-  assert.ok(Math.abs(design.pauseAt - 6.2) < 1e-9);
-  // Two per edge sit symmetrically, so any edge meets any edge magnet to magnet.
-  const [a, b] = design.magnets;
-  const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-  const [p, q] = design.pts;
-  assert.ok(Math.hypot(mid[0] - (p[0] + q[0]) / 2, mid[1] - (p[1] + q[1]) / 2) < 1e-9);
+  const [a, b] = design.magnets, [p, q] = design.pts;
+  const along = (m) => ((m[0] - p[0]) * (q[0] - p[0]) + (m[1] - p[1]) * (q[1] - p[1])) / 1600;
+  assert.ok(Math.abs(along(a) + along(b) - 1) < 1e-9, 'symmetric about the middle of the edge');
+  const thin = tileDesign(regular(4), { thickness: 5 });
+  assert.equal(thin.fits, false);
+  assert.ok(tileDesign(regular(4), { thickness: thin.minThickness }).fits);
 });
 
 test('STL and zip files are well formed', () => {

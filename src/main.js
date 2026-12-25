@@ -5,8 +5,9 @@ import { IDENTITY, makeInstance, snapOptions, SpatialIndex, grow, faceVertices }
 import { JOHNSON_GROUPS } from './johnson.js';
 import './catalan.js';
 import { partsList } from './parts.js';
+import { fillingRule } from './tiling.js';
 import { tileDesign, tileTriangles, toSTL, toZip } from './tiles.js';
-import { edgeFan, gapPlacements, angleLibrary, exactFills, toDegrees, ANGLE_TOLERANCE } from './edges.js';
+import { edgeFan, gapPlacements, fillGap, angleLibrary, exactFills, toDegrees, ANGLE_TOLERANCE } from './edges.js';
 
 const MAX_SOLIDS = 1500;
 const STORAGE_KEY = 'polyhedra-explorer:v1';
@@ -653,15 +654,17 @@ function describeFill(combo) {
   return `<li>${parts.join(' + ')}</li>`;
 }
 
-// Keep adding the selected solid into the gap while it fits.
+// Fill the gap with the selected solid, closing it if any arrangement does.
 function fillEdge() {
   checkpoint();
   let added = 0;
-  for (let i = 0; i < 24 && state.edge?.gap && state.instances.length < MAX_SOLIDS; i++) {
-    const opt = state.hover?.options.find((o) => !o.blocked);
-    if (!opt) break;
-    addInstance(makeInstance(state.selected, opt.T));
-    added++;
+  // Filling one gap can leave another elsewhere round the edge.
+  while (state.edge?.gap) {
+    const { placed } = fillGap(state.selected, state.edge.gap, state.edge.fan.frame, (inst) => state.index.collides(inst));
+    const room = placed.slice(0, MAX_SOLIDS - state.instances.length);
+    if (!room.length) break;
+    room.forEach(addInstance);
+    added += room.length;
     refreshEdge();
   }
   if (!added) {
@@ -712,17 +715,31 @@ function frame() {
   camera.position.copy(sphere.center).addScaledVector(dir, Math.max(dist, 3));
 }
 
+function whyNoFilling(kinds) {
+  if (kinds.length > 1) return 'None of these solids fills space on its own.';
+  const name = aOrAn(buildSolid(kinds[0]).name.toLowerCase());
+  return fillingRule(kinds[0]).reason === 'angles'
+    ? `${capitalize(name)} can’t fill space on its own: its angles never add up to 360° around every edge.`
+    : `Found no way for ${name} to fill space on its own.`;
+}
+
 function runGrow() {
   const sides = new Set([...document.querySelectorAll('#grow-sides input:checked')].map((i) => Number(i.value)));
   if (!sides.size) return toast('Pick at least one face type to grow across.');
   const room = MAX_SOLIDS - state.instances.length;
   if (room <= 0) return toast(`The scene is capped at ${MAX_SOLIDS} solids.`);
+  const mode = $('#grow-mode').value;
+  if (mode === 'rule') {
+    const kinds = [...new Set(state.instances.map((i) => i.key))];
+    if (!kinds.some((k) => fillingRule(k).rule)) return toast(whyNoFilling(kinds));
+  }
   checkpoint();
   const added = grow({
     seeds: [...state.instances],
     index: state.index,
     sides,
-    mode: $('#grow-mode').value,
+    mode,
+    ruleFor: (key) => fillingRule(key).rule,
     generations: Number($('#grow-gens').value),
     limit: room,
   });
@@ -948,14 +965,12 @@ function renderParts() {
     `${parts.total} tile${parts.total > 1 ? 's' : ''}` +
     (parts.shared ? ` (${parts.shared} shared face${parts.shared > 1 ? 's' : ''} counted once)` : '') +
     ` and ${balls} ball magnets, ${mm(opts.ballDiameter)}. ` +
-    `Pause each print at about ${mm(design.pauseAt)} to drop a ball into every pocket, then resume. ` +
-    'The edges are rounded, so any edge joins any edge and folds to any angle.';
+    `Pause each print once the ${mm(design.pauseAt)} layer is done, drop a ball into every pocket, then resume. ` +
+    'The edges are rounded, so any edge joins any edge and swivels freely.';
   const problems = [];
-  if (design.wall <= 0) problems.push(`A ${mm(opts.ballDiameter)} magnet doesn't fit inside a ${mm(opts.thickness)} tile: use thicker tiles or smaller magnets.`);
-  else if (design.wall < 0.6) problems.push(`The wall around each magnet is only ${mm(design.wall)}: use thicker tiles or smaller magnets.`);
-  const shortest = Math.min(...parts.types.flatMap((t) => t.polygon.map((p, i) => Math.hypot(p[0] - t.polygon[(i + 1) % t.sides][0], p[1] - t.polygon[(i + 1) % t.sides][1])))) * opts.edge;
-  const room = opts.magnetsPerEdge === 2 ? shortest / 2 : shortest;
-  if (room < 2 * design.pocket + 2) problems.push(`Edges of ${mm(shortest)} are too short for ${opts.magnetsPerEdge} magnet${opts.magnetsPerEdge > 1 ? 's' : ''} of ${mm(opts.ballDiameter)}.`);
+  if (!design.fits) problems.push(`A ${mm(opts.ballDiameter)} magnet needs a tile at least ${mm(design.minThickness)} thick.`);
+  const crowded = parts.types.filter((t) => tileDesign(t.polygon, opts).spacing < design.wall);
+  if (crowded.length) problems.push(`The magnets are too close together in: ${crowded.map((t) => t.label.toLowerCase()).join(', ')}. Use longer edges, or fewer or smaller magnets.`);
   warning.textContent = problems.join(' ');
   warning.hidden = !problems.length;
 }
@@ -995,8 +1010,12 @@ function partsText(opts) {
     '',
     `Edge length ${opts.edge} mm (between edge centre lines), thickness ${opts.thickness} mm.`,
     `${parts.types.reduce((s, t) => s + t.count * t.sides * opts.magnetsPerEdge, 0)} ball magnets, ${opts.ballDiameter} mm, ${opts.magnetsPerEdge} per edge.`,
-    `Pause each print at about ${mm(tileDesign(parts.types[0].polygon, opts).pauseAt)} and drop a ball into every pocket, then resume.`,
-    'Print flat side down. The balls turn freely, so any edge attracts any other.',
+    `Pause each print once the ${mm(tileDesign(parts.types[0].polygon, opts).pauseAt)} layer is done, drop a ball into every pocket, then resume.`,
+    'Print the chamfered side down and face it outward on the model. The balls turn freely, so any edge attracts any other.',
+    'Print one or two tiles first to check the fit on your printer.',
+    '',
+    'WARNING: small, strong magnets cause serious internal injuries if swallowed. Keep loose magnets and',
+    'cracked tiles away from children.',
   ];
   return new TextEncoder().encode(lines.join('\n') + '\n');
 }
