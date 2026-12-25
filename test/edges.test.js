@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { SOLIDS } from '../src/geometry.js';
 import '../src/johnson.js';
 import { IDENTITY, makeInstance, overlaps } from '../src/snap.js';
-import { edgeFan, dihedralAt, dihedralAngles, angleLibrary, exactFills, gapPlacements, toDegrees } from '../src/edges.js';
+import { edgeFan, dihedralAt, dihedralAngles, angleLibrary, exactFills, gapPlacements, fillGap, findEdge, toDegrees } from '../src/edges.js';
 
 const near = (actual, expected, tol = 0.01) => assert.ok(Math.abs(actual - expected) < tol, `${actual} ≉ ${expected}`);
 const firstEdge = (inst) => inst.solid.edges[0].map((i) => inst.vertices[i]);
@@ -81,4 +81,45 @@ test('the angle library covers every solid', () => {
   assert.ok(keys.every((k) => library.some((e) => e.keys.includes(k))));
   // 90° appears in the cube, the prisms and many Johnson solids.
   assert.ok(library.find((e) => Math.abs(toDegrees(e.angle) - 90) < 1e-6).keys.length > 10);
+});
+
+// Fill round one edge of a solid with copies of itself.
+function fillAround(key, sides, seedKey = key) {
+  const seed = makeInstance(seedKey, IDENTITY);
+  const [a, b] = seed.solid.edges
+    .map((e) => e.map((i) => seed.vertices[i]))
+    .find(([p, q]) => !sides || findEdge(seed, p, q).faces.map((f) => seed.faces[f].sides).sort().join() === sides);
+  const fan = edgeFan([seed], a, b);
+  const { placed, left } = fillGap(key, fan.gaps[0], fan.frame);
+  return { all: [seed, ...placed], left: toDegrees(left), fan: edgeFan([seed, ...placed], a, b) };
+}
+
+test('filling an edge finds the arrangement that closes it', () => {
+  // Three truncated octahedra close either kind of edge, but only if each is
+  // turned the right way.
+  for (const sides of ['4,6', '6,6']) {
+    const { all, left, fan } = fillAround('truncatedOctahedron', sides);
+    assert.equal(all.length, 3, sides);
+    assert.equal(left, 0);
+    assert.ok(fan.gaps.every((g) => g.size === 0));
+    all.forEach((p, i) => all.slice(i + 1).forEach((q) => assert.equal(overlaps(p, q), false)));
+  }
+  assert.equal(fillAround('cube').all.length, 4);
+});
+
+test('filling an edge that cannot close leaves the smallest gap', () => {
+  const tetrahedra = fillAround('tetrahedron');
+  assert.equal(tetrahedra.all.length, 5);
+  near(tetrahedra.left, 7.356);
+  const dodecahedra = fillAround('dodecahedron');
+  assert.equal(dodecahedra.all.length, 3);
+  near(dodecahedra.left, 10.305);
+  assert.equal(fillAround('cube', undefined, 'tetrahedron').all.length, 1, 'no face to put against it');
+});
+
+test('filling an edge skips copies that hit something else', () => {
+  const seed = makeInstance('cube', IDENTITY);
+  const [a, b] = firstEdge(seed);
+  const fan = edgeFan([seed], a, b);
+  assert.deepEqual(fillGap('cube', fan.gaps[0], fan.frame, () => true).placed, []);
 });

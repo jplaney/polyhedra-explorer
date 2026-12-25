@@ -6,7 +6,7 @@
 // wedges add up to exactly 360°; whatever is left over is the gap.
 
 import { add, sub, scale, dot, cross, normalize, distance, buildSolid, faceNoun } from './geometry.js';
-import { makeInstance, snapOptions } from './snap.js';
+import { makeInstance, snapOptions, sharesFace } from './snap.js';
 
 const TAU = 2 * Math.PI;
 export const toDegrees = (r) => (r * 180) / Math.PI;
@@ -56,8 +56,8 @@ export function wedgeOf(inst, frame, edge) {
 
 /**
  * Everything around the edge a–b: the wedge of each instance that has it as an
- * edge, sorted counter-clockwise, and the gap after each wedge (negative where
- * neighbouring wedges overlap).
+ * edge, sorted counter-clockwise, and the gap after each wedge and before the
+ * next (negative where neighbouring wedges overlap).
  */
 export function edgeFan(instances, a, b) {
   const frame = edgeFrame(a, b);
@@ -71,7 +71,7 @@ export function edgeFan(instances, a, b) {
     const next = wedges[(k + 1) % wedges.length];
     let size = next.start - (w.start + w.size);
     if (k === wedges.length - 1) size += TAU;
-    return { after: w, start: w.start + w.size, size: Math.abs(size) < ANGLE_TOLERANCE ? 0 : size };
+    return { after: w, before: next, start: w.start + w.size, size: Math.abs(size) < ANGLE_TOLERANCE ? 0 : size };
   });
   const filled = wedges.reduce((s, w) => s + w.size, 0);
   return { frame, wedges, gaps, filled };
@@ -150,4 +150,51 @@ export function gapPlacements(key, gap, frame) {
       return { T, cand, angle: dihedralAt(cand, frame.a, frame.b) };
     })
     .filter((o) => o.angle !== null);
+}
+
+/**
+ * Fill a gap with copies of solid `key`, face to face, starting from its first
+ * side. Looks for copies that close the gap and also match the solid on its
+ * far side face to face, then for any that close it, then for the smallest
+ * gap left. `blocked(inst)` rules out copies that hit something else. (Copies
+ * can't hit each other: each stays inside its own wedge.) Returns
+ * { placed, left }, the instances in order and the angle still open.
+ */
+export function fillGap(key, gap, frame, blocked = () => false, maxSteps = 400) {
+  const angles = dihedralAngles(key).map((d) => d.angle);
+  const leftovers = new Map();
+  // Least angle that must stay open, whatever copies go in.
+  const least = (left) => {
+    const k = left.toFixed(6);
+    if (!leftovers.has(k)) {
+      let best = left;
+      for (const a of angles) if (a <= left + ANGLE_TOLERANCE) best = Math.min(best, least(Math.max(0, left - a)));
+      leftovers.set(k, best);
+    }
+    return leftovers.get(k);
+  };
+
+  let best = { placed: [], left: gap.size, matched: false };
+  let steps = 0;
+  const search = (after, left, placed) => {
+    const closed = left < ANGLE_TOLERANCE;
+    const matched = closed && placed.length > 0 && sharesFace(placed.at(-1), gap.before.inst, gap.before.startFace);
+    if (left < best.left - ANGLE_TOLERANCE || (matched && !best.matched)) best = { placed, left: closed ? 0 : left, matched };
+    if (closed) return matched;
+    if (steps++ >= maxSteps) return false;
+    const options = gapPlacements(key, { after }, frame)
+      .filter((o) => o.angle <= left + ANGLE_TOLERANCE)
+      .map((o) => ({ ...o, rest: least(Math.max(0, left - o.angle)) }))
+      .sort((x, y) => (Math.abs(x.rest - y.rest) < ANGLE_TOLERANCE ? 0 : x.rest - y.rest));
+    for (const { cand, angle } of options) {
+      if (blocked(cand)) continue;
+      const wedge = { inst: cand, ...wedgeOf(cand, frame, findEdge(cand, frame.a, frame.b)) };
+      if (search(wedge, Math.max(0, left - angle), [...placed, cand])) return true;
+      // An open gap that can't be bettered is as good as it gets.
+      if (best.left > ANGLE_TOLERANCE && best.left < least(gap.size) + ANGLE_TOLERANCE) return true;
+    }
+    return false;
+  };
+  search(gap.after, gap.size, []);
+  return { placed: best.placed, left: best.left };
 }

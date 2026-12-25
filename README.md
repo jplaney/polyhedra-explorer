@@ -50,6 +50,10 @@ or `python3 -m http.server` and open `index.html`.
   - *Slide opposite face over* translates the solid so its parallel opposite
     face lands on the shared face. Cubes, truncated octahedra, hexagonal
     prisms or rhombic dodecahedra across all faces tile space this way.
+  - *Turn to fill space* works out how each neighbour must turn so that every
+    edge closes at exactly 360°. Six of the solids here fill space on their
+    own: the four above, the triangular prism and the gyrobifastigium (J26).
+    For the rest it says so, and whether their angles rule it out.
 
 ### Edge angles
 
@@ -66,7 +70,8 @@ Click it to inspect it:
   gap (or overlap) left over. A fan of wedges is drawn around the edge itself,
   with any gap in cyan.
 - **Add** puts the selected solid into the gap (`R` / `E` cycle the ways it can
-  go on, `Enter` adds it); **Fill** keeps adding while it fits.
+  go on, `Enter` adds it); **Fill** finds copies that close the gap, or leave
+  the smallest one.
 - Suggestions list combinations of solids from the whole library whose angles
   close the gap exactly, such as a tetrahedron and two octahedra for the gap
   next to one tetrahedron. They match by angle only: the faces must match
@@ -80,18 +85,26 @@ The **Build it** section lists the tiles the current scene needs (a face two
 solids share is one tile) and exports them as STL files, one per tile shape,
 or all at once as a .zip with a parts list.
 
-Each tile is its face polygon with every edge and corner fully rounded, as if
-swept by a ball. Two tiles roll on each other's rounded edges, so they fold to
-any angle without colliding. A loose ball magnet sits in a pocket centred in
-each edge's rounding; it turns to attract whatever magnet it meets, so any
-edge joins any edge, and neighbouring magnets stay the same short distance
-apart whatever the fold angle.
+Each tile is its face polygon with every edge and corner rounded, as if swept
+by a ball, so tiles roll on each other's edges and swivel freely. The side on
+the print bed has a 45° chamfer in place of the lowest part of the rounding,
+so it prints without steep overhangs; face that side outward on the model.
+
+A loose ball magnet sits in a well just inside the middle of each edge. It
+turns to attract whatever magnet it meets, so any edge joins any edge. To load
+them, have the slicer pause once the layer at the height shown is done, drop a
+ball into every well, and resume: the balls sit below the nozzle, and the next
+layer roofs them over.
 
 Tile settings: edge length (measured between edge centre lines), thickness,
 ball magnet size, pocket clearance, and one or two magnets per edge. The panel
-gives the number of magnets to buy and the height to pause each print at to
-drop them in. The defaults (40 mm edges, 7 mm thick, 5 mm balls) suit common
-5 mm neodymium balls; print flat side down.
+gives the number of magnets to buy and the pause height, and warns if the
+magnets don't fit. The defaults are 40 mm edges, 7 mm thick, for 5 mm
+neodymium balls. The design has been checked in a slicer but not yet printed,
+so print one or two tiles first to check the fit.
+
+**Small, strong magnets cause serious internal injuries if swallowed.** Keep
+loose magnets and cracked tiles away from children.
 
 Faces are coloured by polygon type: triangles amber, squares red, pentagons
 blue, hexagons green, octagons violet, decagons orange. The scene is saved in
@@ -112,9 +125,12 @@ the browser's local storage.
   values tabulated by [David McCooey](https://dmccooey.com/polyhedra/Johnson.html)
   after A. Timofeenko's exact solutions.
 - `src/edges.js`: dihedral angles, the fan of solids around an edge and its
-  gaps, and the search for angle combinations that close a gap.
+  gaps, and the searches for angle combinations that close a gap and for the
+  placements that fill one.
+- `src/tiling.js`: finds the rule by which copies of a solid fill space face to
+  face, or shows that its angles make that impossible.
 - `src/parts.js`: the parts list, with shared faces counted once.
-- `src/tiles.js`: the printable tile mesh with magnet pockets, binary STL, and
+- `src/tiles.js`: the printable tile mesh with magnet wells, binary STL, and
   a small .zip writer.
 - `src/snap.js`: face-to-face alignment transforms, orientation de-duplication,
   convex overlap testing (separating axis theorem) and lattice growth.

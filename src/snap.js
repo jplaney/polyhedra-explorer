@@ -99,15 +99,13 @@ function placementKey(key, T) {
 }
 
 /**
- * Every distinct way to attach solid `key` to face `fi` of `inst` so that one
- * of its faces covers that face exactly, corner for corner. (Regular faces
- * match whenever their side counts do; a rhombus only matches a congruent
- * rhombus, turned the right way.) Mirror-image
- * placements are included, which only adds new options for chiral solids.
- * When attaching a solid to a copy of itself, the reflection through the
- * shared face (the "natural" mirror-image neighbour) is listed first.
+ * Every way to lay a face of solid `key` on face `fi` of `inst` corner for
+ * corner, as [{ T, face }]. (Regular faces match whenever their side counts
+ * do; a rhombus only matches a congruent rhombus, turned the right way.)
+ * Mirror images are included, and so are placements that look the same but
+ * put a different face, or the same face turned, against the target.
  */
-export function snapOptions(key, inst, fi) {
+export function placementsOnFace(key, inst, fi) {
   const solid = buildSolid(key);
   const tf = inst.faces[fi];
   const target = { center: tf.center, normal: tf.normal, verts: faceVertices(inst, fi) };
@@ -122,21 +120,36 @@ export function snapOptions(key, inst, fi) {
     },
   ];
 
-  const options = new Map();
+  const out = [];
   for (const { vertices, pre, faces } of variants)
-    for (const face of faces) {
-      if (face.sides !== tf.sides) continue;
+    faces.forEach((face, i) => {
+      if (face.sides !== tf.sides) return;
       for (const vi of face.verts) {
         const T = compose(alignFace(vertices, face, vi, target), pre);
         const covers = face.verts.every((v) => {
           const p = applyTransform(T, solid.vertices[v]);
           return target.verts.some((q) => distance(p, q) < 1e-6);
         });
-        if (!covers) continue;
-        const k = placementKey(key, T);
-        if (!options.has(k)) options.set(k, T);
+        if (covers) out.push({ T, face: i });
       }
-    }
+    });
+  return out;
+}
+
+/**
+ * The distinct ways to attach solid `key` to face `fi` of `inst` so that one
+ * of its faces covers that face exactly. Mirror images only add new options
+ * for chiral solids. When attaching a solid to a copy of itself, the
+ * reflection through the shared face (the "natural" mirror-image neighbour)
+ * is listed first.
+ */
+export function snapOptions(key, inst, fi) {
+  const tf = inst.faces[fi];
+  const options = new Map();
+  for (const { T } of placementsOnFace(key, inst, fi)) {
+    const k = placementKey(key, T);
+    if (!options.has(k)) options.set(k, T);
+  }
 
   const list = [...options.values()];
   if (key === inst.key && list.length > 1) {
@@ -269,7 +282,7 @@ export class SpatialIndex {
 // ------------------------------------------------------------ growth
 
 // Does `cand` have a face lying exactly on face `fi` of `inst`?
-function sharesFace(cand, inst, fi) {
+export function sharesFace(cand, inst, fi) {
   const target = faceVertices(inst, fi);
   const tf = inst.faces[fi];
   return cand.faces.some(
@@ -282,22 +295,27 @@ function sharesFace(cand, inst, fi) {
 
 /**
  * Grow a lattice outward from `seeds`. For each face with a side count in
- * `sides`, a copy of the parent solid is placed across that face by either
- * reflecting through the face ('mirror') or translating so the parallel
- * opposite face lands on it ('translate'). Copies that would not sit flush or
- * would collide with anything are skipped. Returns the new instances.
+ * `sides`, a copy of the parent solid is placed across that face by
+ * reflecting through the face ('mirror'), translating so the parallel
+ * opposite face lands on it ('translate'), or following a rule ('rule'), where
+ * `ruleFor(key)` gives the neighbour's transform for each face of a solid, or
+ * null. Copies that would not sit flush or would collide with anything are
+ * skipped. Returns the new instances.
  */
-export function grow({ seeds, index, sides, mode = 'mirror', generations = 1, limit = 2000 }) {
+export function grow({ seeds, index, sides, mode = 'mirror', ruleFor, generations = 1, limit = 2000 }) {
   const added = [];
   let frontier = seeds;
   for (let g = 0; g < generations && frontier.length && added.length < limit; g++) {
     const next = [];
     for (const inst of frontier) {
+      const rule = mode === 'rule' ? ruleFor(inst.key) : null;
+      if (mode === 'rule' && !rule) continue;
       for (let fi = 0; fi < inst.faces.length && added.length < limit; fi++) {
         const f = inst.faces[fi];
         if (!sides.has(f.sides)) continue;
-        const T =
-          mode === 'translate'
+        const T = rule
+          ? compose(inst.T, rule[fi])
+          : mode === 'translate'
             ? compose({ R: IDENTITY.R, t: scale(sub(f.center, inst.center), 2) }, inst.T)
             : compose(reflectionAcross(f.normal, f.d), inst.T);
         const cand = makeInstance(inst.key, T);
