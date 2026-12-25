@@ -765,8 +765,9 @@ function buildHoneycomb() {
   const id = $('#honeycomb').value;
   checkpoint();
   state.kinds = ingredients(id).map(([key]) => key);
-  setColorBySolid(state.likesSolidColors && state.kinds.length > 1);
+  const mixed = state.kinds.length > 1;
   restore(honeycomb(id, Number($('#honeycomb-size').value), MAX_SOLIDS));
+  setColorBySolid(state.likesSolidColors && mixed);
   changed();
   frame();
   toast(`Built ${state.instances.length} solids. Slide Explode to see how they fit.`);
@@ -790,8 +791,8 @@ function undo() {
   const snap = state.undo.pop();
   if (!snap) return toast('Nothing to undo.');
   state.kinds = snap.kinds;
-  setColorBySolid(snap.colorBySolid);
   restore(snap.scene);
+  setColorBySolid(snap.colorBySolid);
   changed();
 }
 
